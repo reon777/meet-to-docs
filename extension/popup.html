@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  body { width: 300px; margin: 0; padding: 12px 14px; font: 13px/1.5 sans-serif; color: #202124; }
+  h1 { font-size: 13px; margin: 0 0 8px; color: #5f6368; font-weight: 600; }
+  .note { color: #5f6368; }
+  .doc { display: block; width: 100%; margin: 0 0 6px; padding: 8px 10px; text-align: left;
+         border: 1px solid #dadce0; border-radius: 8px; background: #fff; cursor: pointer;
+         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  .doc:hover { background: #f1f3f4; }
+  .doc:focus { outline: none; }
+  .doc:focus-visible { outline: 2px solid #1a73e8; outline-offset: 1px; }
+  #status { margin: 0 0 10px; padding: 6px 10px; border-radius: 8px; font-size: 12px; }
+  #status.on { background: #e6f4ea; color: #137333; }
+  #status.off { background: #f1f3f4; color: #5f6368; }
+  .doc.selected { border-color: #1a73e8; background: #e8f0fe; font-weight: 600; }
+  .doc.selected::before { content: '✓ '; color: #1a73e8; }
+  .link { border: 0; background: none; padding: 0; color: #1a73e8; cursor: pointer; font-size: 12px; }
+  .hint { margin-top: 12px; font-size: 12px; color: #5f6368; }
+  .sample { position: relative; margin-top: 4px; }
+  .sample pre { margin: 0; padding: 8px 36px 8px 10px; border-radius: 8px; background: #f1f3f4; font: 12px/1.6 sans-serif; white-space: pre-wrap; }
+  .copy { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
+          background: transparent; color: #5f6368; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .copy:hover { background: #e3e5e8; color: #202124; }
+  .copy span { display: flex; }
+  .copy span[hidden] { display: none; }
+  #msg { margin-top: 8px; min-height: 1.2em; font-size: 12px; color: #5f6368; }
+  details { margin-top: 14px; border-top: 1px solid #eee; padding-top: 8px; }
+  summary { cursor: pointer; font-size: 12px; color: #5f6368; font-weight: 600; }
+  label { display: block; margin: 8px 0 2px; font-size: 12px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: 5px 6px; }
+  details button { margin-top: 10px; padding: 4px 10px; }
+</style>
+</head>
+<body>
+  <h1>議事録の書き込み先</h1>
+  <div id="status"></div>
+
+  <div id="docList"></div>
+  <div id="empty" class="note" hidden></div>
+
+  <button id="stop" class="link" hidden>書き込みを止める</button>
+
+  <div class="hint">議事録にこの2行を入れると、間に書き込みます</div>
+  <div class="sample">
+    <pre id="markers"></pre>
+    <button id="copyMarkers" class="copy" title="コピー" aria-label="コピー">
+      <span id="copyIcon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></span>
+      <span id="doneIcon" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></span>
+    </button>
+  </div>
+  <div id="msg"></div>
+
+  <details>
+    <summary>初期設定</summary>
+    <label for="scriptUrl">Apps ScriptのURL</label>
+    <input type="text" id="scriptUrl" placeholder="https://script.google.com/macros/s/.../exec">
+    <label for="secret">合言葉</label>
+    <input type="password" id="secret">
+    <button id="test">テスト書き込み</button>
+  </details>
+
+  <script src="common.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

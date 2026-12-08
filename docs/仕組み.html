@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meet字幕→議事録の仕組み</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Zen+Kaku+Gothic+Antique:wght@700;900&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* 1カラムの技術解説。図を主役に、本文は65字前後。会議の「書き起こし」が下へ伸びていく紙面のイメージで、左に細い時間軸の罫 */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --ink: #1d2330;
+  --muted: #5d6677;
+  --line: #d5dae3;
+  --accent: #2b55c9;        /* 書き込み・データの流れ */
+  --accent-soft: #dfe7fb;
+  --ok: #1f7a4d;            /* 確定した部分 */
+  --ok-soft: #d9f0e3;
+  --warn: #9a5b00;
+  --warn-soft: #fbecd2;
+  --font-display: "Zen Kaku Gothic Antique", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  --font-body: "BIZ UDPGothic", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151d; --surface: #181e29; --ink: #e6e9f0; --muted: #9aa3b4; --line: #2c3444;
+    --accent: #86a6ff; --accent-soft: #22325a; --ok: #6fd3a0; --ok-soft: #173a2a;
+    --warn: #f1b45a; --warn-soft: #3a2a12; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151d; --surface: #181e29; --ink: #e6e9f0; --muted: #9aa3b4; --line: #2c3444;
+  --accent: #86a6ff; --accent-soft: #22325a; --ok: #6fd3a0; --ok-soft: #173a2a;
+  --warn: #f1b45a; --warn-soft: #3a2a12; color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.8; }
+.wrap { max-width: 860px; margin: 0 auto; padding-inline: 20px; padding-block: 40px 80px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.35; }
+h1 { font-size: 30px; font-weight: 900; margin: 0 0 8px; letter-spacing: .01em; }
+h2 { font-size: 21px; font-weight: 900; margin: 0 0 10px; }
+h3 { font-size: 16px; margin: 20px 0 6px; }
+p, li { max-width: 40em; }
+p { margin: 0 0 12px; }
+.lead { color: var(--muted); margin-bottom: 0; }
+.eyebrow { font-size: 12px; letter-spacing: .12em; color: var(--accent); font-weight: 700; margin-bottom: 6px; }
+section { display: grid; gap: 4px; padding-block: 34px 6px; border-top: 1px solid var(--line); }
+header { padding-bottom: 28px; }
+code, .mono { font-family: var(--font-mono); font-size: .9em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+
+figure { margin: 14px 0 6px; }
+.fig { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; overflow-x: auto; }
+.fig svg { display: block; width: 100%; height: auto; min-width: 620px; }
+figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; max-width: 46em; }
+
+/* SVG の色はすべてトークンから */
+svg text { fill: var(--ink); font-family: var(--font-body); font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 11.5px; }
+svg .lbl { fill: var(--accent); font-size: 12px; font-weight: 700; }
+svg .lbl-muted { fill: var(--muted); font-size: 11.5px; }
+svg .mono { font-family: var(--font-mono); font-size: 11px; fill: var(--muted); }
+svg .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+svg .box-key { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+svg .box-ok { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 1.5; }
+svg .box-warn { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 1.5; }
+svg .flow { stroke: var(--accent); stroke-width: 2; fill: none; }
+svg .flow-dash { stroke: var(--accent); stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; }
+svg .plain { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+svg .arrow-head { fill: var(--accent); }
+svg .arrow-head-muted { fill: var(--muted); }
+svg .hl-ok { fill: var(--ok-soft); }
+svg .hl-sent { fill: var(--ok); opacity: .28; }
+svg .hl-acc { fill: var(--accent-soft); }
+svg .tick { stroke: var(--line); stroke-width: 1; }
+svg .ok-text { fill: var(--ok); font-weight: 700; font-size: 12px; }
+
+/* 議事録ドキュメントの見本 */
+.doc { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: grid; gap: 2px; font-size: 14px; }
+.doc .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: baseline; }
+.doc .row > :first-child { min-width: 0; }
+.doc .h { font-family: var(--font-display); font-weight: 700; margin-top: 6px; }
+.doc .marker { font-weight: 700; color: var(--accent); }
+.doc .said { padding-left: 10px; border-left: 3px solid var(--ok); background: var(--ok-soft); border-radius: 0 4px 4px 0; padding-block: 2px; }
+.doc .next { padding-left: 10px; border-left: 3px dashed var(--accent); color: var(--muted); }
+.doc .note { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.doc .blank { height: 1.2em; }
+@media (max-width: 560px) { .doc .row { grid-template-columns: 1fr; gap: 0; } .doc .note { white-space: normal; } }
+
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.table { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.65; }
+th { font-size: 12px; color: var(--muted); letter-spacing: .06em; font-weight: 700; }
+tr:last-child td { border-bottom: 0; }
+td:first-child, td:nth-child(2) { white-space: nowrap; }
+.num { font-variant-numeric: tabular-nums; }
+ul { padding-left: 1.2em; margin: 0 0 12px; }
+li { margin-bottom: 4px; }
+.callout { background: var(--warn-soft); border-left: 3px solid var(--warn); padding: 10px 14px; border-radius: 0 8px 8px 0; font-size: 14px; }
+</style>
+
+<div class="wrap">
+<header>
+  <div class="eyebrow">MEET-TO-DOCS / 仕組み</div>
+  <h1>Meet字幕→議事録の仕組み</h1>
+  <p class="lead">Google Meetの字幕を読み取り、会議中に議事録のGoogleドキュメントへ少しずつ書き足すChrome拡張です。音声を文字にするのは、Meetの字幕機能です。この拡張は、画面に出た字幕のうち確定した部分を、ドキュメントに書き写すだけです。LLMは使っていません。</p>
+</header>
+
+<!-- 1. 全体像 -->
+<section>
+  <div class="eyebrow">全体像</div>
+  <h2>4つの部品と、発言が流れる道</h2>
+  <p>発言は図の左から右へ流れます。Meetのタブで字幕を読み、拡張の本体を通してApps Scriptに送り、Apps Scriptがドキュメントに書き込みます。書き込むドキュメント（書き込み先）は、ポップアップで選ぶか、拡張が自動で選びます。書き込み先はChromeの中に1つだけ保存されます。</p>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 880 340" role="img" aria-label="Meetのタブの content.js が字幕を読んで発言を拡張の本体へ送り、本体がApps Scriptへ送り、Apps Scriptが議事録ドキュメントに追記する。ポップアップで選んだ書き込み先はChromeに1つ保存され、本体が読む。Meetのタブを閉じると本体が書き込み先を空に戻す。">
+        <defs>
+          <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrow-head"/></marker>
+          <marker id="a1m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrow-head-muted"/></marker>
+        </defs>
+
+        <!-- 上段: ポップアップと保存 -->
+        <rect x="20" y="20" width="160" height="66" rx="8" class="box"/>
+        <text x="100" y="48" text-anchor="middle" font-weight="700">ポップアップ</text>
+        <text x="100" y="68" text-anchor="middle" class="mono">popup.js</text>
+
+        <rect x="250" y="20" width="170" height="66" rx="8" class="box-key"/>
+        <text x="335" y="48" text-anchor="middle" font-weight="700">書き込み先（1つ）</text>
+        <text x="335" y="68" text-anchor="middle" class="mono">storage: target</text>
+
+        <line x1="180" y1="53" x2="246" y2="53" class="flow" marker-end="url(#a1)"/>
+        <text x="213" y="44" text-anchor="middle" class="lbl">選ぶ</text>
+
+        <text x="470" y="46" class="sub">Meetのタブで読んだ字幕は、すべて</text>
+        <text x="470" y="64" class="sub">ここに保存された1つのドキュメントへ書く</text>
+
+        <!-- 下段: 発言の流れ -->
+        <rect x="20" y="200" width="160" height="80" rx="8" class="box"/>
+        <text x="100" y="228" text-anchor="middle" font-weight="700">Meetのタブ</text>
+        <text x="100" y="247" text-anchor="middle" class="sub">字幕を0.3秒ごとに読む</text>
+        <text x="100" y="266" text-anchor="middle" class="mono">content.js / tracker.js</text>
+
+        <rect x="250" y="200" width="170" height="80" rx="8" class="box"/>
+        <text x="335" y="228" text-anchor="middle" font-weight="700">拡張の本体</text>
+        <text x="335" y="247" text-anchor="middle" class="sub">送り先を決めて送る</text>
+        <text x="335" y="266" text-anchor="middle" class="mono">background.js</text>
+
+        <rect x="490" y="200" width="150" height="80" rx="8" class="box"/>
+        <text x="565" y="228" text-anchor="middle" font-weight="700">Apps Script</text>
+        <text x="565" y="247" text-anchor="middle" class="sub">書き込み係</text>
+        <text x="565" y="266" text-anchor="middle" class="mono">Code.gs</text>
+
+        <rect x="710" y="200" width="150" height="80" rx="8" class="box-ok"/>
+        <text x="785" y="234" text-anchor="middle" font-weight="700">議事録</text>
+        <text x="785" y="254" text-anchor="middle" class="sub">Googleドキュメント</text>
+
+        <line x1="180" y1="240" x2="246" y2="240" class="flow" marker-end="url(#a1)"/>
+        <text x="213" y="228" text-anchor="middle" class="lbl">確定した</text>
+        <text x="213" y="262" text-anchor="middle" class="lbl">発言</text>
+
+        <line x1="420" y1="240" x2="486" y2="240" class="flow" marker-end="url(#a1)"/>
+        <text x="453" y="228" text-anchor="middle" class="lbl">合言葉</text>
+        <text x="453" y="262" text-anchor="middle" class="lbl">＋発言</text>
+
+        <line x1="640" y1="240" x2="706" y2="240" class="flow" marker-end="url(#a1)"/>
+        <text x="673" y="228" text-anchor="middle" class="lbl">2行の間</text>
+        <text x="673" y="262" text-anchor="middle" class="lbl">に追記</text>
+
+        <!-- 本体 ⇄ 保存 -->
+        <line x1="310" y1="90" x2="310" y2="196" class="flow" marker-end="url(#a1)"/>
+        <text x="302" y="148" text-anchor="end" class="lbl">読む</text>
+        <line x1="365" y1="196" x2="365" y2="90" class="plain" marker-end="url(#a1m)"/>
+        <text x="375" y="138" class="lbl-muted">Meetのタブを</text>
+        <text x="375" y="154" class="lbl-muted">閉じたら空に戻す</text>
+
+        <!-- 自動選択 -->
+        <path d="M 350 284 C 350 320, 565 320, 565 284" class="flow-dash" marker-end="url(#a1)"/>
+        <text x="458" y="332" text-anchor="middle" class="sub">自動選択：開いているドキュメントに2行があり、間が空か確認</text>
+      </svg>
+    </div>
+    <figcaption>青い実線の矢印が、発言の流れです。ブラウザの安全上の制限で、MeetのページからApps Scriptへ直接は送れません。そのため、拡張の本体が間に入って送ります。</figcaption>
+  </figure>
+</section>
+
+<!-- 2. 書き込み先 -->
+<section>
+  <div class="eyebrow">書き込み先</div>
+  <h2>どのドキュメントに書くかの決まり方</h2>
+  <p>会議は一度に1つしか開かない前提なので、書き込み先も1つだけです。書き込み先が決まるまでは、字幕を読んでも何も書きません。</p>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 800 300" role="img" aria-label="書き込み先は未設定、書き込み中、止めた、の3つの状態を行き来する。ドキュメントを選ぶか自動で選ばれると書き込み中になり、Meetのタブを閉じるか翌日になると未設定に戻る。書き込みを止めると止めた状態になり、Meetのタブを閉じると未設定に戻る。">
+        <defs>
+          <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrow-head"/></marker>
+          <marker id="a2m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrow-head-muted"/></marker>
+        </defs>
+        <rect x="30" y="95" width="160" height="60" rx="30" class="box"/>
+        <text x="110" y="122" text-anchor="middle" font-weight="700">未設定</text>
+        <text x="110" y="141" text-anchor="middle" class="sub">何も書かない</text>
+
+        <rect x="320" y="95" width="160" height="60" rx="30" class="box-ok"/>
+        <text x="400" y="122" text-anchor="middle" font-weight="700">書き込み中</text>
+        <text x="400" y="141" text-anchor="middle" class="sub">左下が緑になる</text>
+
+        <rect x="610" y="95" width="160" height="60" rx="30" class="box-warn"/>
+        <text x="690" y="122" text-anchor="middle" font-weight="700">止めた</text>
+        <text x="690" y="141" text-anchor="middle" class="sub">自動でも選ばない</text>
+
+        <path d="M 150 95 C 190 50, 320 50, 360 95" class="flow" marker-end="url(#a2)"/>
+        <text x="255" y="22" text-anchor="middle" class="lbl">ポップアップで選ぶ</text>
+        <text x="255" y="38" text-anchor="middle" class="lbl">または 自動で選ばれる</text>
+
+        <path d="M 360 155 C 320 200, 190 200, 150 155" class="plain" marker-end="url(#a2m)"/>
+        <text x="255" y="210" text-anchor="middle" class="lbl-muted">Meetのタブを閉じる・翌日になる</text>
+
+        <line x1="480" y1="125" x2="606" y2="125" class="plain" marker-end="url(#a2m)"/>
+        <text x="543" y="116" text-anchor="middle" class="lbl-muted">書き込みを止める</text>
+
+        <path d="M 690 155 C 690 270, 110 270, 110 159" class="plain" marker-end="url(#a2m)"/>
+        <text x="400" y="290" text-anchor="middle" class="lbl-muted">Meetのタブを閉じる（次の会議ではまた自動で選ばれる）</text>
+      </svg>
+    </div>
+    <figcaption>「通話から退出」を押しただけでは、書き込み先は空に戻りません。Meetのタブを閉じるか別のページに移ると、Chromeが拡張の本体に知らせ、本体が書き込み先を空に戻します。</figcaption>
+  </figure>
+  <h3>自動で選ばれる条件</h3>
+  <p>書き込み先が未設定の間、Meetのタブは3秒ごとに、書き込み先を探すよう拡張の本体に頼みます。本体は、開いているGoogleドキュメントの一覧をApps Scriptに渡します。次の2つの条件に当てはまるドキュメントがちょうど1つだけあれば、それを書き込み先にします。</p>
+  <ul>
+    <li><b>【Meet自動書き起こし：開始】</b>だけが書かれた行がある</li>
+    <li>その行と<b>【Meet自動書き起こし：終了】</b>の行の間が空いている。前回の議事録は書き起こしが入っているので、選ばれない</li>
+  </ul>
+</section>
+
+<!-- 3. 確定 -->
+<section>
+  <div class="eyebrow">確定のしかた</div>
+  <h2>話している途中でも、変わらなくなった前半から送る</h2>
+  <p>Meetの字幕は、話している間に文字が増えたり書き換わったりします。Meetは、文字が確定したことを知らせません。そこで拡張は、<b>直近4回（今回とその前の3回）に読んだ字幕を比べ、4回とも同じだった先頭の部分</b>を、もう変わらないものとして確定します。数えるのは時間ではなく、読んだ回数です。確定した部分のうち、まだ送っていない分だけを送ります。</p>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 800 270" role="img" aria-label="直近4回分の字幕を並べると、先頭の『今日は議題が三つありまして、まず』は4回とも同じなので確定する。そのうち前回までに送った『今日は議題が』を除いた部分を今回送る。後ろの『最初に予算の件で』はまだ変わるかもしれないので待つ。">
+        <!-- 1文字 = 16px。x0 = 120 -->
+        <rect x="120" y="34" width="256" height="148" rx="4" class="hl-ok"/>
+        <rect x="120" y="34" width="96" height="148" rx="4" class="hl-sent"/>
+
+        <text x="100" y="62" text-anchor="end" class="sub">3回前</text>
+        <text x="100" y="98" text-anchor="end" class="sub">2回前</text>
+        <text x="100" y="134" text-anchor="end" class="sub">1回前</text>
+        <text x="100" y="170" text-anchor="end" class="sub" font-weight="700">今回</text>
+
+        <text x="120" y="62" font-size="16" textLength="256" lengthAdjust="spacingAndGlyphs">今日は議題が三つありまして、まず</text>
+        <text x="120" y="98" font-size="16" textLength="304" lengthAdjust="spacingAndGlyphs">今日は議題が三つありまして、まず最初に</text>
+        <text x="120" y="134" font-size="16" textLength="352" lengthAdjust="spacingAndGlyphs">今日は議題が三つありまして、まず最初に予算の</text>
+        <text x="120" y="170" font-size="16" textLength="384" lengthAdjust="spacingAndGlyphs">今日は議題が三つありまして、まず最初に予算の件で</text>
+
+        <!-- 下の括弧 -->
+        <path d="M 122 196 L 122 204 L 214 204 L 214 196" class="plain"/>
+        <text x="168" y="222" text-anchor="middle" class="sub">前回までに送った</text>
+        <path d="M 218 196 L 218 204 L 374 204 L 374 196" class="flow"/>
+        <text x="296" y="222" text-anchor="middle" class="ok-text">今回 確定して送る</text>
+        <text x="296" y="240" text-anchor="middle" class="sub">4回とも同じだった先頭</text>
+        <path d="M 380 196 L 380 204 L 502 204 L 502 196" class="plain"/>
+        <text x="441" y="222" text-anchor="middle" class="sub">まだ変わるかも → 待つ</text>
+
+        <!-- 右の説明 -->
+        <text x="560" y="62" class="lbl">0.3秒ごとに読む</text>
+        <text x="560" y="82" class="sub">読むたびに、直近4回の</text>
+        <text x="560" y="100" class="sub">記録で同じ判定をする</text>
+        <text x="560" y="140" class="lbl">話が止まったら</text>
+        <text x="560" y="160" class="sub">4回とも全文が同じになり</text>
+        <text x="560" y="178" class="sub">最後まで確定する</text>
+      </svg>
+    </div>
+    <figcaption>緑の帯は、4回とも同じだった部分です。濃い緑は、もう送った部分です。文字は画面に初めて出てから3回あとに読んだときに確定し、0.3秒ごとに読むので約0.9秒かかります。回数で数えるので、タイマーが遅れても、必ず4回読んで確かめます。回数を減らすと早く確定しますが、Meetが書き直す前の文字で確定しやすくなります。</figcaption>
+  </figure>
+  <h3>確定するもう1つのきっかけ</h3>
+  <p>Meetは、話者ごとに字幕のまとまり（枠）を作り、古い枠を画面から消していきます。<b>枠が画面から消えたら、その枠の残りをすべて確定</b>します。確定は枠ごとに判断します。そのため、ほかの人が話し続けていても、話し終えた人の分は約0.9秒後（3回あと）に確定します。</p>
+  <h3>送った後でMeetが書き直したとき</h3>
+  <p>一度ドキュメントに書いた文字は直しません。送った後でMeetがその部分を書き直し、続きも伸びたときは、食い違い始めた位置から後ろを送ります。そのため「こんにちわ は、始めます」のように、少し重なった文字が混ざることがあります。新しく話した部分が抜けることはありません。</p>
+</section>
+
+<!-- 4. つなぎ方 -->
+<section>
+  <div class="eyebrow">長い発言</div>
+  <h2>Meetが古い行を消しても、正しくつなげる</h2>
+  <p>長く話し続けると、Meetは字幕の古い行を消して、最後の数行だけを残します。拡張は、枠ごとに<b>話し始めからの全文</b>を覚えています。新しく読んだ字幕の先頭が、覚えている全文のどこに重なるかを探して、つなげ直します。</p>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 800 220" role="img" aria-label="覚えている全文『今日は議題が三つありまして、まず最初に予算の件で』の15文字目からと、今の字幕『まず最初に予算の件で、来期は』の先頭が重なるので、そこでつなげて『今日は議題が三つありまして、まず最初に予算の件で、来期は』を新しい全文にする。">
+        <defs>
+          <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrow-head"/></marker>
+        </defs>
+        <!-- 1文字 = 16px。x0 = 150。重なりは 15〜24文字目 -->
+        <rect x="374" y="30" width="160" height="70" rx="4" class="hl-acc"/>
+
+        <text x="136" y="52" text-anchor="end" class="sub">覚えている全文</text>
+        <text x="150" y="52" font-size="16" textLength="384" lengthAdjust="spacingAndGlyphs">今日は議題が三つありまして、まず最初に予算の件で</text>
+
+        <text x="136" y="88" text-anchor="end" class="sub">今の字幕</text>
+        <text x="374" y="88" font-size="16" textLength="224" lengthAdjust="spacingAndGlyphs">まず最初に予算の件で、来期は</text>
+        <text x="260" y="88" text-anchor="middle" class="lbl-muted">（古い行はMeetが消した）</text>
+
+        <line x1="454" y1="104" x2="454" y2="134" class="flow" marker-end="url(#a4)"/>
+        <text x="466" y="124" class="lbl">重なる位置でつなぐ</text>
+
+        <text x="136" y="160" text-anchor="end" class="sub">新しい全文</text>
+        <text x="150" y="160" font-size="16" textLength="448" lengthAdjust="spacingAndGlyphs">今日は議題が三つありまして、まず最初に予算の件で、来期は</text>
+
+        <text x="150" y="196" class="sub">重なりが一番長くなる位置を探す。Meetの書き直しで生じた、末尾10文字までの違いは許す。</text>
+      </svg>
+    </div>
+    <figcaption>こうしてつなげた全文に、前の節の「4回とも同じだった先頭」の判定をします。古い行が消える前に前半を送り終えるので、長い発言でも話し始めが抜けません。</figcaption>
+  </figure>
+</section>
+
+<!-- 5. ドキュメント -->
+<section>
+  <div class="eyebrow">書き込み</div>
+  <h2>ドキュメントのどこに、どう書くか</h2>
+  <p>Apps Scriptは、届いた発言を<b>開始の行のすぐ下</b>に入れます。そのため、新しい発言ほど上に来ます。見出しのスタイルは見ません。一番上の段落が同じ人の発言なら、改行せずにその段落の後ろにつなげます。</p>
+  <figure>
+    <div class="doc" aria-label="議事録ドキュメントの見本">
+      <div class="h">決定事項</div>
+      <div>・（人が書く欄）</div>
+      <div class="row"><span class="marker">【Meet自動書き起こし：開始】</span><span class="note">← この行を探す</span></div>
+      <div class="row"><span class="next">次の発言はここに入る</span><span class="note">← 開始の行のすぐ下</span></div>
+      <div class="row"><span class="said">[10:04] 佐藤：よろしくお願いします</span><span class="note">話者が変わったら新しい段落</span></div>
+      <div class="row"><span class="said">[10:03] 田中：では始めます今日は二点あります</span><span class="note">同じ人の続きは同じ段落に</span></div>
+      <div class="blank"></div>
+      <div class="row"><span class="marker">【Meet自動書き起こし：終了】</span><span class="note">← ここで止まる</span></div>
+      <div class="h">ToDo</div>
+      <div>・（人が書く欄）</div>
+    </div>
+    <figcaption>時刻は、その段落で話し始めた時刻です。字幕では、自分の発言が「あなた」と出ます。拡張はMeetの画面右上のGoogleアカウントから自分の名前を読み取り、「あなた」をその名前に置き換えて、ほかの人と同じ形で書きます。</figcaption>
+  </figure>
+  <h3>空白の扱い</h3>
+  <p>Meetの日本語字幕は、折り返しや区切りの位置に空白が入ることがあります。拡張は<b>日本語の文字と文字の間の空白を消して</b>から送ります。英数字の単語の間の空白（Google Meet など）は残します。</p>
+</section>
+
+<!-- 6. 遅れ -->
+<section>
+  <div class="eyebrow">遅れの内訳</div>
+  <h2>話してからドキュメントに出るまで</h2>
+  <p>合計で約3〜4秒です。一番時間がかかるのは、Apps Scriptがドキュメントを開いて書き込み、保存するところです。数値は目安で、測ってはいません。</p>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 800 170" role="img" aria-label="遅れの目安を1秒160ピクセルの尺度で並べた図。字幕を読む間隔が最大0.3秒、確定待ちが0.9秒、Apps Scriptの書き込みが1〜2秒、ドキュメントの画面への反映が1秒弱。合計でおよそ3〜4秒。">
+        <!-- 1秒 = 160px, x0 = 40 -->
+        <line x1="40" y1="110" x2="760" y2="110" class="tick"/>
+        <g class="num">
+          <line x1="40" y1="104" x2="40" y2="116" class="tick"/><text x="40" y="134" text-anchor="middle" class="sub">0秒</text>
+          <line x1="200" y1="104" x2="200" y2="116" class="tick"/><text x="200" y="134" text-anchor="middle" class="sub">1秒</text>
+          <line x1="360" y1="104" x2="360" y2="116" class="tick"/><text x="360" y="134" text-anchor="middle" class="sub">2秒</text>
+          <line x1="520" y1="104" x2="520" y2="116" class="tick"/><text x="520" y="134" text-anchor="middle" class="sub">3秒</text>
+          <line x1="680" y1="104" x2="680" y2="116" class="tick"/><text x="680" y="134" text-anchor="middle" class="sub">4秒</text>
+        </g>
+        <!-- 0〜0.3 読む / 0.3〜1.2 確定待ち 0.9秒 / 1.2〜2.7 Apps Script / 2.7〜3.4 反映 -->
+        <rect x="40" y="60" width="48" height="36" rx="3" class="box"/>
+        <text x="64" y="50" text-anchor="middle" class="sub">読む</text>
+        <rect x="88" y="60" width="144" height="36" rx="3" class="box-ok"/>
+        <text x="160" y="83" text-anchor="middle" font-weight="700">確定待ち 0.9秒</text>
+        <rect x="232" y="60" width="240" height="36" rx="3" class="box-key"/>
+        <text x="352" y="83" text-anchor="middle" font-weight="700">Apps Script 1〜2秒</text>
+        <rect x="472" y="60" width="112" height="36" rx="3" class="box"/>
+        <text x="528" y="83" text-anchor="middle">画面に反映</text>
+        <text x="64" y="160" text-anchor="middle" class="sub">最大0.3秒</text>
+        <text x="584" y="160" text-anchor="middle" class="lbl">合計 約3〜4秒</text>
+      </svg>
+    </div>
+    <figcaption>この図は、確定した発言をすぐ送った場合の時間です。実際は5秒ごとにまとめて送るので、確定してから送るまでに0〜5秒の待ちが足されます。話している最中の発言はMeetの字幕で見られるので、まとめて送っています。書き込みに失敗したら5秒後にやり直し、続けて失敗するたびに待つ時間を倍にします（最長60秒）。</figcaption>
+  </figure>
+</section>
+
+<!-- 7. ファイル -->
+<section>
+  <div class="eyebrow">ファイル</div>
+  <h2>どこに何が書いてあるか</h2>
+  <div class="table">
+    <table>
+      <thead><tr><th>ファイル</th><th>動く場所</th><th>役目</th></tr></thead>
+      <tbody>
+        <tr><td><code>extension/content.js</code></td><td>Meetのタブ</td><td>0.3秒ごとに字幕を読み、話者と本文に分ける。確定した発言をすぐ本体へ送る。画面左下に状態を出す。自分の名前を読み取る</td></tr>
+        <tr><td><code>extension/tracker.js</code></td><td>Meetのタブ</td><td>字幕の枠ごとに全文を組み立てる（古い行が消えたときにつなぐ）。4回続けて同じだった部分を確定する</td></tr>
+        <tr><td><code>extension/background.js</code></td><td>拡張の本体</td><td>Apps Scriptに送る。書き込み先を自動で選ぶ。Meetのタブが閉じたら、書き込み先を空に戻す</td></tr>
+        <tr><td><code>extension/popup.js</code></td><td>ポップアップ</td><td>開いているドキュメントを一覧にして選ぶ。書き込みを止める。目印の2行をコピーする。初期設定とテスト書き込み</td></tr>
+        <tr><td><code>extension/common.js</code></td><td>上の全部</td><td>目印の2行の文字、会議コードの読み取り、書き込み先の有効期限、日本語の空白の整理</td></tr>
+        <tr><td><code>apps-script/Code.gs</code></td><td>Google</td><td>合言葉を確かめる。開始の目印のすぐ下に入れる。同じ人の発言をつなぐ。自動選択のためにドキュメントを確かめる</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- 8. 限界 -->
+<section>
+  <div class="eyebrow">注意</div>
+  <h2>できないこと・気をつけること</h2>
+  <ul>
+    <li>文字の正確さは、Meetの日本語字幕と同じです。Meetで字幕をオンにし、言語を日本語にしておきます。</li>
+    <li>一度書いた文字は直しません。Meetが一時的に付けて後で消した「！」などが、残ることがあります。</li>
+    <li>Meetのタブを閉じる直前の数秒分は、書き込まれないことがあります。</li>
+    <li>拡張を再読み込みしたら、Meetのタブも再読み込みします。古いタブに残った拡張は、本体と連絡できなくなるためです。</li>
+    <li>同じ会議で複数の人がこの拡張を使い、同じドキュメントを選ぶと、同じ発言が人数分書き込まれます。</li>
+  </ul>
+  <p class="callout">Meetの画面の作りが変わると、字幕を読み取れなくなることがあります。字幕をオンにしているのに左下が「字幕がオフです」になったら、<code>content.js</code> の字幕を読み取る部分を直します。</p>
+</section>
+</div>
+
+</html>

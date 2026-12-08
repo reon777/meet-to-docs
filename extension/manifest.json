@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Meet字幕→議事録ドキュメント",
+  "version": "1.9.0",
+  "description": "Google Meetの字幕を、指定したGoogleドキュメントの見出しの下にリアルタイムで書き込みます。",
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://meet.google.com/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "common.js",
+        "tracker.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Meet字幕→議事録"
+  }
+}
