@@ -36,14 +36,16 @@ function reply(promise, sendResponse) {
 async function append(payload, docUrl) {
   const s = await chrome.storage.local.get(['scriptUrl', 'secret', 'target']);
   if (!s.scriptUrl || !s.secret) return { ok: false, error: 'Apps ScriptのURLか合言葉が未設定です' };
+  let docTitle = ''; // ログでどのドキュメントか分かるように送る（開けなかったときは Apps Script 側で名前を取れない）
   if (!docUrl) {
     const target = activeTarget(s.target);
     if (!target) return { ok: false, error: '書き込み先が未設定です' };
     docUrl = target.docUrl;
+    docTitle = target.title || '';
   }
   const docId = extractDocId(docUrl);
   if (!docId) return { ok: false, error: '議事録ドキュメントのURLが正しくありません' };
-  return callScript(s, { action: 'append', docId, ...payload });
+  return callScript(s, { action: 'append', docId, docTitle, ...payload });
 }
 
 // 書き込み先が未設定のとき、開いているドキュメントのうち
@@ -52,7 +54,7 @@ async function autoSelect() {
   const s = await chrome.storage.local.get(['scriptUrl', 'secret', 'target']);
   if (activeTarget(s.target) || isStopped(s.target)) return { ok: true, selected: false };
 
-  if (!s.scriptUrl || !s.secret) return { ok: false, error: '設定が足りません' };
+  if (!s.scriptUrl || !s.secret) return { ok: false, error: 'Apps ScriptのURLか合言葉が未設定です' };
 
   const tabs = await chrome.tabs.query({ url: 'https://docs.google.com/document/*' });
   const docIds = [...new Set(tabs.map((t) => extractDocId(t.url)).filter(Boolean))];

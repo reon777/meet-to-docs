@@ -117,5 +117,5 @@ document.getElementById('test').addEventListener('click', async () => {
   if (!docUrl) { msg.textContent = '議事録のGoogleドキュメントをタブで開いてください'; return; }
   msg.textContent = '送信中…';
   const res = await chrome.runtime.sendMessage({ type: 'test', docUrl });
-  msg.textContent = res && res.ok ? 'テスト行を書き込みました' : `失敗: ${(res && res.error) || '不明'}`;
+  msg.textContent = res && res.ok ? 'テスト行を書き込みました' : `失敗: ${explainError(res && res.error)}`;
 });

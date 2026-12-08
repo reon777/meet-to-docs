@@ -107,6 +107,7 @@ function runScript(body, req, docs, extra = {}) {
       } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: () => 'pw' }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    Utilities: { sleep() {} },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ setMimeType: () => JSON.parse(s) }) },
     ...extra,
   };
@@ -211,10 +212,53 @@ function runScript(body, req, docs, extra = {}) {
   assert.strictEqual(r4.ok, false);
   // 届いた件数と拡張側の状況をログに残す
   runScript(makeBody([[S, 'N']]), { heading: S, entries: [{ time: '10:00', speaker: '田中', text: 'abc' }],
-    diag: { queued: 120, lastFailure: { error: 'HTTP 500', ms: 31000 } } });
+    docTitle: '定例', diag: { queued: 120, failureLog: [{ error: 'HTTP 500', ms: 31000 }] } });
   const logged = JSON.parse(runScript.logs[0]);
-  assert.deepStrictEqual([logged.entries, logged.chars, logged.diag.queued, logged.diag.lastFailure.ms], [1, 3, 120, 31000]);
+  assert.deepStrictEqual([logged.docId, logged.docTitle, logged.entries, logged.chars, logged.diag.queued, logged.diag.failureLog[0].ms],
+    ['x', '定例', 1, 3, 120, 31000]);
+  // ドキュメントを開くのに失敗しても、2回まで試し直す
+  {
+    const b = makeBody([[S, 'N']]);
+    let calls;
+    const flaky = (failTimes, message = 'Unexpected error while getting the method or property openById on object DocumentApp.') => {
+      calls = 0;
+      return { DocumentApp: { ParagraphHeading: H, ElementType: { PARAGRAPH: 'PARAGRAPH', LIST_ITEM: 'LIST_ITEM' },
+        openById: () => {
+          if (calls++ < failTimes) throw new Error(message);
+          return { getBody: () => b, getName: () => 'd', saveAndClose() {} };
+        } } };
+    };
+    assert.deepStrictEqual(runScript(b, { heading: S, lines: ['a'] }, null, flaky(2)), { ok: true });
+    assert.ok(runScript.logs.includes(JSON.stringify({ docName: 'd' }))); // 開けたらドキュメント名もログに残す
+    const r5 = runScript(b, { heading: S, lines: ['a'] }, null, flaky(3));
+    assert.ok(r5.ok === false && /openById/.test(r5.error));
+    // 権限が無いなど、試し直しても変わらない失敗は試し直さない
+    const r6 = runScript(b, { heading: S, lines: ['a'] }, null, flaky(1, 'Document is missing'));
+    assert.deepStrictEqual([r6.ok, calls], [false, 1]);
+  }
   console.log('apps-script OK');
+}
+
+// --- common.js: 書き込み失敗のエラーを日本語にする ---
+{
+  const { explainError } = require('../extension/common.js');
+  assert.match(explainError('Unexpected error while getting the method or property openById on object DocumentApp.'), /一時的に開けません/);
+  assert.match(explainError('Apps Scriptでエラー: Unexpected error while getting the method or property openById'), /一時的に開けません/);
+  assert.match(explainError('Document is missing (perhaps it was deleted, or you don\'t have read access?)'), /見つからないか.*編集権限/);
+  assert.match(explainError('You do not have permission to call DocumentApp.openById. Required permissions: x'), /承認し直して/);
+  assert.match(explainError('Service invoked too many times for one day: docs create.'), /1日の利用上限/);
+  assert.match(explainError('Service invoked too many times in a short time: docs.'), /一時的に止められて/);
+  assert.match(explainError('Failed to fetch'), /インターネット/);
+  assert.match(explainError('合言葉が違います'), /^合言葉が違います。拡張の設定/);
+  assert.match(explainError('議事録に「【Meet自動書き起こし：開始】」の行が見つかりません'), /入れ直してください$/);
+  assert.match(explainError('Apps ScriptのURLか合言葉が未設定です'), /拡張の設定で/);
+  assert.strictEqual(explainError('Apps Scriptの応答がありません（60秒）'), 'Apps Scriptの応答がありません（60秒）');
+  // 拡張が作ったエラーの後ろに Google の文言が付いても、拡張のエラーとして言い換える
+  assert.match(explainError('Apps Scriptの応答が不正です（HTTP 403、https://x）: このドキュメントにアクセスする権限がありません'), /アクセスできるユーザー/);
+  assert.match(explainError('Apps Scriptの応答が不正です（HTTP 500、https://x）: Service error: Docs'), /アクセスできるユーザー/);
+  assert.strictEqual(explainError('Something odd'), '原因の分からないエラーです（Something odd）');
+  assert.strictEqual(explainError(undefined), '原因の分からないエラーです');
+  console.log('explainError OK');
 }
 
 // --- common.js: 会議コードと、当日だけ有効な書き込み先 ---
@@ -373,7 +417,7 @@ function runScript(body, req, docs, extra = {}) {
   store.local.target = c.newTarget({ docUrl: 'https://docs.google.com/document/d/FRESH/edit' });
   r = await send({ type: 'append', entries: [{ time: '10:00', speaker: '田中', text: 'a' }] });
   assert.strictEqual(r.ok, true);
-  assert.deepStrictEqual(fetched.at(-1), { secret: 'pw', heading: c.START_MARKER, endMarker: c.END_MARKER, action: 'append', docId: 'FRESH',
+  assert.deepStrictEqual(fetched.at(-1), { secret: 'pw', heading: c.START_MARKER, endMarker: c.END_MARKER, action: 'append', docId: 'FRESH', docTitle: '',
     entries: [{ time: '10:00', speaker: '田中', text: 'a' }] });
 
   // 送った時点の状況（diag）も一緒に送り、かかった時間を返す
@@ -386,5 +430,6 @@ function runScript(body, req, docs, extra = {}) {
   assert.strictEqual(r.ok, true);
   assert.strictEqual(fetched.at(-1).docId, 'TESTDOC');
   assert.ok(fetched.at(-1).lines[0].startsWith('[テスト]'));
+  assert.strictEqual(fetched.at(-1).docTitle, '');
   console.log('background OK');
 })().catch((e) => { console.error(e); process.exit(1); });
