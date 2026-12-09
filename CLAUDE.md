@@ -1,6 +1,6 @@
 # meet-to-docs
 
-Google Meetの字幕を議事録Googleドキュメントにリアルタイムで書き込むChrome拡張（extension/）と、書き込み係のApps Script（apps-script/Code.gs）。使い方は README.md。
+Google Meetの字幕を議事録Googleドキュメントにリアルタイムで書き込むChrome拡張（extension/）と、書き込み係のApps Script（apps-script/Code.gs）。使い方は README.md と docs/。
 
 ## 変更したときの案内
 - `apps-script/Code.gs` を変えたら、反映手順に **Apps Scriptの編集画面URL** を毎回書く。URL は `CLAUDE.local.md`（Git に入れない）にある。
