@@ -8,6 +8,7 @@
   const SEND_INTERVAL_MS = 5000; // 確定した発言をまとめて送る間隔（今の字幕はMeetの画面で見られるので、書き込みは少し遅れてよい）
   const RETRY_MS = 5000;  // 書き込みに失敗したとき、次に試すまでの時間（失敗が続くたびに倍にする）
   const RETRY_MAX_MS = 60000;
+  const FAILURE_LOG_MAX = 20; // 前回の成功から、Apps Script のログに送る失敗の件数
   const AUTO_SELECT_MS = 3000; // 書き込み先が未設定の間、2行のあるドキュメントを探す間隔（前の確認が終わるまで次は送らない）
   const CAPTION_TRY_MS = 2000; // 字幕を自動でオンにする操作の間隔
   const CAPTION_TRY_MAX = 5;   // 自動でオンにする操作の回数の上限（画面構成が変わって効かないときに押し続けないため）
@@ -18,7 +19,7 @@
   let sending = false;
   let nextSendAt = 0;    // この時刻までは送らない（送る間隔・失敗後の待ち）
   let failures = 0;      // 続けて失敗した回数
-  let lastFailure = null; // 直前の失敗 { error, ms, at }。次に送るときに Apps Script のログへ残す
+  let failureLog = [];   // 前回の成功からの失敗 { at, error, ms }（新しい順）。次に送るときに Apps Script のログへ残す
   let lastStatus = '';
   let autoSelecting = false;
   let lastAutoSelectAt = 0;
@@ -96,13 +97,13 @@
     const queued = queue.length;
     queue = mergeEntries(queue); // 話し続けた分の細切れを1件にまとめる
     const batch = queue.slice(0, 50);
-    const diag = { queued, merged: queue.length, sending: batch.length, failures, lastFailure };
+    const diag = { queued, merged: queue.length, sending: batch.length, failures, failureLog };
     try {
       const res = await chrome.runtime.sendMessage({ type: 'append', entries: batch, diag });
       if (res && res.ok) {
         queue = queue.slice(batch.length);
         failures = 0;
-        lastFailure = null;
+        failureLog = [];
         // 送り切れなかった分（たまっていた分）は待たずに続けて送る
         nextSendAt = queue.length > 0 ? 0 : Date.now() + SEND_INTERVAL_MS;
         setStatus('ok', writingMessage(activeTarget(settings.target)));
@@ -120,10 +121,10 @@
 
   function failed(error, ms) {
     failures++;
-    lastFailure = { error, ms, at: new Date().toLocaleTimeString('ja-JP') };
+    failureLog = [{ at: new Date().toLocaleTimeString('ja-JP'), error, ms }, ...failureLog].slice(0, FAILURE_LOG_MAX);
     const wait = Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS);
     nextSendAt = Date.now() + wait;
-    setStatus('error', `書き込み失敗: ${error}（${Math.round(wait / 1000)}秒後に再試行・未送信 ${queue.length}件）`);
+    setStatus('error', `書き込めません。${explainError(error)}（${Math.round(wait / 1000)}秒後に再試行。未送信 ${queue.length}件はタブを閉じると消えます）`);
   }
 
   // 画面右上のGoogleアカウントのボタンから自分の名前を読み取り、覚えておく
@@ -162,7 +163,7 @@
     lastAutoSelectAt = Date.now();
     try {
       const res = await chrome.runtime.sendMessage({ type: 'autoSelect' });
-      autoSelectNote = !res ? '' : !res.ok ? res.error : res.selected ? '' : (res.reason || '');
+      autoSelectNote = !res ? '' : !res.ok ? explainError(res.error) : res.selected ? '' : (res.reason || '');
       if (settings.debug) console.log('[meet-to-docs] autoSelect', res);
     } catch (e) {
       if (settings.debug) console.log('[meet-to-docs] autoSelect failed', e);
@@ -262,7 +263,7 @@
     el.style.cssText = [
       'position:fixed', 'left:12px', 'bottom:88px', 'z-index:2147483647',
       'padding:4px 10px', 'border-radius:12px', 'font:12px/1.6 sans-serif',
-      'color:#fff', 'background:#5f6368', 'opacity:.9', 'pointer-events:none',
+      'color:#fff', 'background:#5f6368', 'opacity:.9', 'pointer-events:none', 'max-width:min(560px, 70vw)',
     ].join(';');
     el.textContent = '議事録: 準備中';
     document.documentElement.appendChild(el);

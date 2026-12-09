@@ -64,6 +64,35 @@ function extractDocId(url) {
   return m ? m[1] : '';
 }
 
+// 書き込みに失敗したときのエラー（Googleの英語の文言など）を、利用者が読んで次に何をすればいいか分かる日本語にする。
+// 元の文言は Apps Script のログに残すので、ここでは言い換えるだけ。
+// 上から順に見て、最初に当たったもので決める。拡張が自分で作る日本語のエラーは、後ろに Google の文言が付くことがあるので先頭一致で先に見る
+const ERROR_RULES = [
+  [/^Apps ScriptのURLか合言葉が未設定/, '拡張の設定で、Apps ScriptのURLと合言葉を入れてください'],
+  [/^書き込み先が未設定/, '拡張のアイコンを押し、議事録ドキュメントを選んでください'],
+  [/^議事録ドキュメントのURLが正しくありません/, '議事録ドキュメントのURLが正しくありません。拡張のアイコンから選び直してください'],
+  [/^Apps Scriptの応答がありません/, (raw) => raw],
+  [/^Apps Scriptの応答が不正です/, 'Apps Scriptから予期しない応答がありました。デプロイの「アクセスできるユーザー」が「全員」か確かめてください'],
+  [/^合言葉が違います/, '合言葉が違います。拡張の設定の合言葉を直してください'],
+  [/^議事録に「.*」の行が見つかりません/, (raw) => `${raw}。ドキュメントにこの行を入れ直してください`],
+  [/^混み合っています/, '書き込みが混み合っています'],
+  [/permission to call/i, 'Apps Scriptの承認が足りません。Apps Scriptの編集画面で一度実行し、承認し直してください'],
+  [/Document is missing|do not have permission|don't have permission|Access denied|アクセス権|権限/i,
+    'ドキュメントが見つからないか、Apps Scriptを作った人に編集権限がありません'],
+  [/for one day/i, 'Googleの1日の利用上限に達しました'],
+  [/too many times|Rate Limit/i, 'Googleへの書き込みが多すぎて、一時的に止められています'],
+  [/openById|Unexpected error|Service error|サーバー エラー/i, 'Googleがドキュメントを一時的に開けません'],
+  [/Failed to fetch|NetworkError/i, 'インターネットにつながっていません'],
+];
+function explainError(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '原因の分からないエラーです';
+  for (const [re, message] of ERROR_RULES) {
+    if (re.test(text)) return typeof message === 'function' ? message(text) : message;
+  }
+  return `原因の分からないエラーです（${text}）`;
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { START_MARKER, END_MARKER, meetingCodeFromUrl, todayString, activeTarget, isStopped, newTarget, tidyJapaneseSpaces, accountNameFromLabel, mergeEntries, extractDocId };
+  module.exports = { START_MARKER, END_MARKER, meetingCodeFromUrl, todayString, activeTarget, isStopped, newTarget, tidyJapaneseSpaces, accountNameFromLabel, mergeEntries, extractDocId, explainError };
 }

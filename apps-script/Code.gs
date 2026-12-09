@@ -38,10 +38,10 @@ function handle_(e) {
 
   if (req.action === 'check') return check_(req.docIds, heading, endMarker);
 
-  // 届いた件数と、拡張側の状況（送った時点の未送信の件数・直前の失敗）を残す
+  // 書き込み先・届いた件数・拡張側の状況（送った時点の未送信の件数・前回の成功からの失敗の記録）を残す
   const entries = Array.isArray(req.entries) ? req.entries : [];
   const chars = entries.reduce((n, x) => n + String(x.text || '').length, 0);
-  console.log(JSON.stringify({ entries: entries.length, chars, diag: req.diag || null }));
+  console.log(JSON.stringify({ docId: req.docId, docTitle: req.docTitle || '', entries: entries.length, chars, diag: req.diag || null }));
   const started = Date.now();
   const res = append_(req.docId, heading, endMarker, req.entries, req.lines);
   console.log(JSON.stringify({ ok: res.ok, error: res.error, ms: Date.now() - started }));
@@ -56,7 +56,8 @@ function append_(docId, heading, endMarker, entries, lines) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { ok: false, error: '混み合っています' };
   try {
-    const doc = DocumentApp.openById(docId);
+    const doc = openDoc_(docId);
+    console.log(JSON.stringify({ docName: doc.getName() }));
     const body = doc.getBody();
     const pos = findInsertIndex_(body, heading, endMarker);
     if (!pos) return { ok: false, error: `議事録に「${heading}」の行が見つかりません` };
@@ -95,6 +96,21 @@ function append_(docId, heading, endMarker, entries, lines) {
     return { ok: false, error: String(err.message || err) };
   } finally {
     lock.releaseLock();
+  }
+}
+
+// DocumentApp.openById は、同じドキュメントでも Google 側の都合でたまに失敗する
+// （「Unexpected error while getting the method or property openById」）。そのときだけ少し待って2回まで試し直す
+// （権限が無いなど、試し直しても変わらない失敗ではロックを持ったまま待たない）
+function openDoc_(docId) {
+  for (let i = 0; ; i++) {
+    try {
+      return DocumentApp.openById(docId);
+    } catch (err) {
+      if (i >= 2 || !/Unexpected error|Service error|サーバー エラー/i.test(String(err.message || err))) throw err;
+      console.log(JSON.stringify({ retryOpen: i + 1, error: String(err.message || err) }));
+      Utilities.sleep(1000 * (i + 1));
+    }
   }
 }
 
