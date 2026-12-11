@@ -11,12 +11,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'append') {
     // diag: 送った時点の未送信の件数・直前の失敗など。Apps Script のログに残して、後から調べられるようにする
     const started = Date.now();
-    // batchId: 送信の番号。送り直しのとき、Apps Script が同じ番号の2回目を書かないようにする
     const payload = { entries: msg.entries };
-    if (msg.batchId) payload.batchId = msg.batchId;
+    if (msg.batchId) payload.batchId = msg.batchId; // 送信の番号（queue.js）
     if (msg.diag) payload.diag = msg.diag;
     reply(append(payload).then((res) => ({ ...res, ms: Date.now() - started })), sendResponse);
     return true; // 非同期で返す
+  }
+  if (msg.type === 'appendAll') {
+    reply(appendAll(msg.batches), sendResponse);
+    return true;
   }
   if (msg.type === 'test') {
     const line = `[テスト] 拡張からの書き込みテスト ${new Date().toLocaleString('ja-JP')}`;
@@ -49,6 +52,22 @@ async function append(payload, docUrl) {
   const docId = extractDocId(docUrl);
   if (!docId) return { ok: false, error: '議事録ドキュメントのURLが正しくありません' };
   return callScript(s, { action: 'append', docId, docTitle, ...payload });
+}
+
+// Meetのページを閉じるときに残っていた分 batches: [{ id, entries }] を、順に送る。
+// ページはもう無いので、ここで前の分の成功を待ってから次を送る（同時に送ると、書かれる順番が入れ替わることがある）。
+// 失敗したら同じ番号で3回まで試し、それでも書けなければ、後ろの分は送らない
+const CLOSE_TRIES = 3;
+async function appendAll(batches) {
+  for (const b of batches) {
+    let res;
+    for (let i = 0; i < CLOSE_TRIES; i++) {
+      res = await append({ entries: b.entries, batchId: b.id }).catch((e) => ({ ok: false, error: e.message }));
+      if (res.ok) break;
+    }
+    if (!res.ok) return res;
+  }
+  return { ok: true };
 }
 
 // 書き込み先が未設定のとき、開いているドキュメントのうち
@@ -88,8 +107,7 @@ function autoSelectReason(results, candidates) {
 
 // Apps Script の応答がこれより遅いときは打ち切って、失敗として再試行に回す
 // （ふだんは1〜6秒。Apps Script が要求を受け取ったまま動かないことがあり、長く待つとその間ずっと書き込めない。
-//   書き込みの順番待ちは最大10秒なので、それよりは長くする。
-//   打ち切った後に実は書き込まれていても、送り直しは同じ番号なので二重にはならない）
+//   書き込みの順番待ちは最大10秒なので、それよりは長くする）
 const FETCH_TIMEOUT_MS = 20000;
 
 async function callScript(s, body) {

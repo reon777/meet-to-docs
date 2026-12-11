@@ -402,9 +402,9 @@ function runScript(body, req, docs, extra = {}) {
   assert.strictEqual(store['done:B3'], undefined);
   // 番号の記録が読めない・書けないときも、書き込みは成功として返す
   const broken = { CacheService: { getScriptCache: () => { throw new Error('cache down'); } } };
-  const b2 = makeBody([['文字起こし', 'H2'], ['', 'N']]);
-  assert.deepStrictEqual(runScript(b2, req, null, broken), { ok: true });
-  assert.strictEqual(b2.kids[1].text, '[10:00] 田中：はい');
+  const body2 = makeBody([['文字起こし', 'H2'], ['', 'N']]);
+  assert.deepStrictEqual(runScript(body2, req, null, broken), { ok: true });
+  assert.strictEqual(body2.kids[1].text, '[10:00] 田中：はい');
   console.log('batchId OK');
 }
 
@@ -519,11 +519,25 @@ function runScript(body, req, docs, extra = {}) {
   // 送った時点の状況（diag）も一緒に送り、かかった時間を返す
   r = await send({ type: 'append', entries: [{ time: '10:00', speaker: '田中', text: 'b' }], diag: { queued: 3 } });
   assert.deepStrictEqual(fetched.at(-1).diag, { queued: 3 });
+  assert.strictEqual(typeof r.ms, 'number');
   assert.strictEqual('batchId' in fetched.at(-1), false);
   // 送信の番号（batchId）を Apps Script へ渡す
   await send({ type: 'append', entries: [{ time: '10:00', speaker: '田中', text: 'c' }], batchId: 'B9' });
   assert.strictEqual(fetched.at(-1).batchId, 'B9');
-  assert.strictEqual(typeof r.ms, 'number');
+
+  // ページを閉じるときの分は順に送る。失敗したら同じ番号で送り直し、書けるまで後ろの分は送らない
+  let fails = 1;
+  scriptReply = () => (fails-- > 0 ? { ok: false, error: 'x' } : { ok: true });
+  let from = fetched.length;
+  r = await send({ type: 'appendAll', batches: [{ id: 'C1', entries: [{ text: '前半' }] }, { id: 'C2', entries: [{ text: '後半' }] }] });
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(fetched.slice(from).map((f) => f.batchId), ['C1', 'C1', 'C2']);
+  scriptReply = () => ({ ok: false, error: 'x' });
+  from = fetched.length;
+  r = await send({ type: 'appendAll', batches: [{ id: 'D1', entries: [] }, { id: 'D2', entries: [] }] });
+  assert.strictEqual(r.ok, false);
+  assert.deepStrictEqual(fetched.slice(from).map((f) => f.batchId), ['D1', 'D1', 'D1']);
+  scriptReply = () => ({ ok: true });
 
   // 7) テスト書き込みは、書き込み先の設定に関係なく指定したURLへ書く
   r = await send({ type: 'test', docUrl: 'https://docs.google.com/document/u/0/d/TESTDOC/edit' });

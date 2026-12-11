@@ -4,6 +4,7 @@
 // 実は書き込まれていた分が二重になるので、1回の送信ごとに番号を付け、送り直すときは同じ番号・同じ中身で送る
 // （Apps Script は同じ番号の2回目を書かない）。
 
+// content script では common.js の mergeEntries がそのまま見えるので、同じ名前では宣言し直せない
 const mergeForQueue = typeof module !== 'undefined' ? require('./common.js').mergeEntries : mergeEntries;
 
 class SendQueue {
@@ -12,7 +13,11 @@ class SendQueue {
   // batchMax: 1回に送る発言の件数の上限
   // newId: 送信の番号を作る関数
   constructor({ intervalMs, retryMs, retryMaxMs, batchMax = 50, newId }) {
-    Object.assign(this, { intervalMs, retryMs, retryMaxMs, batchMax, newId });
+    this.intervalMs = intervalMs;
+    this.retryMs = retryMs;
+    this.retryMaxMs = retryMaxMs;
+    this.batchMax = batchMax;
+    this.newId = newId;
     this.waiting = [];   // まだ送っていない発言（話し続けた分の細切れは1件にまとめてある）
     this.pending = null; // 送りかけの分 { id, entries }。成功するまで同じものを送る
     this.nextAt = 0;     // この時刻までは送らない
@@ -65,7 +70,7 @@ class SendQueue {
     this.nextAt = this.waiting.length > this.batchMax ? 0 : now + this.intervalMs;
   }
 
-  // 次に試すまでの時間（ミリ秒）を返す
+  // 次に試すまでの時間（ミリ秒）を返す。送りかけの分と違う番号のときは何もせず 0
   failed(id, now) {
     if (!this.pending || this.pending.id !== id) return 0;
     this.failures++;

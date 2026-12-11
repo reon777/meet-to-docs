@@ -51,7 +51,7 @@ function handle_(e) {
 }
 
 // 書き込んだ送信の番号を覚えておく時間（秒）。CacheService の上限の6時間
-const DONE_TTL_SEC = 21600;
+const DONE_TTL_SEC_ = 21600;
 
 function append_(docId, heading, endMarker, entries, lines, batchId) {
   if (!docId || !(Array.isArray(entries) || Array.isArray(lines))) {
@@ -125,7 +125,7 @@ function isDone_(key) {
 
 function markDone_(key) {
   try {
-    CacheService.getScriptCache().put(key, '1', DONE_TTL_SEC);
+    CacheService.getScriptCache().put(key, '1', DONE_TTL_SEC_);
   } catch (err) {
     console.log(JSON.stringify({ cachePutFailed: String(err.message || err) }));
   }

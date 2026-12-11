@@ -5,7 +5,7 @@
 (() => {
   const TICK_MS = 300;    // 字幕を読み取る間隔
   const STABLE_READS = 3;  // 今回と前の3回、計4回の読み取りで同じなら確定（0.3秒ごとなら読んでから0.9秒後）
-  const SEND_INTERVAL_MS = 10000; // 確定した発言をまとめて送る間隔（今の字幕はMeetの画面で見られるので、書き込みは少し遅れてよい。送る回数を抑えるほうを優先する）
+  const SEND_INTERVAL_MS = 10000; // 確定した発言をまとめて送る間隔（今の字幕はMeetの画面で見られるので、書き込みは遅れてよい。送る回数を抑える）
   const RETRY_MS = 5000;  // 書き込みに失敗したとき、次に試すまでの時間（失敗が続くたびに倍にする）
   const RETRY_MAX_MS = 60000;
   const FAILURE_LOG_MAX = 20; // 前回の成功から、Apps Script のログに送る失敗の件数
@@ -56,12 +56,11 @@
     setStatus('error', '拡張が更新されました。このタブを再読み込み（⌘+R）してください');
   }
   window.addEventListener('pagehide', () => {
-    // 応答は待てないので、未送信の分をすべて送るだけ送る
+    // ページが消えると応答を待てないので、未送信の分をすべて background に渡し、そちらで順に送る
     queue.push(tracker.flushAll().map(toEntry));
     if (!alive() || !activeTarget(settings.target)) return;
-    for (const batch of queue.drain()) {
-      chrome.runtime.sendMessage({ type: 'append', entries: batch.entries, batchId: batch.id }).catch(() => {});
-    }
+    const batches = queue.drain();
+    if (batches.length) chrome.runtime.sendMessage({ type: 'appendAll', batches }).catch(() => {});
   });
 
   function tick() {
@@ -101,7 +100,6 @@
     sending = true;
     const diag = { queued: queue.size, sending: batch.entries.length, failures: queue.failures, failureLog };
     try {
-      // batchId: 送り直しても二重に書かれないよう、Apps Script が同じ番号の2回目を捨てる
       const res = await chrome.runtime.sendMessage({ type: 'append', entries: batch.entries, batchId: batch.id, diag });
       if (res && res.ok) {
         queue.succeeded(batch.id, Date.now());
@@ -116,12 +114,13 @@
     } finally {
       sending = false;
     }
-    if (alive()) flush(); // 1回で送り切れないほどたまっているときは続けて送る（そうでなければ、送る時刻まで何もしない）
+    if (alive()) flush(); // 1回で送り切れないほどたまっているときは続けて送る
   }
 
   function failed(batchId, error, ms) {
-    failureLog = [{ at: new Date().toLocaleTimeString('ja-JP'), error, ms }, ...failureLog].slice(0, FAILURE_LOG_MAX);
     const wait = queue.failed(batchId, Date.now());
+    if (!wait) return; // 送っている間に書き込み先が無くなり、捨てた分への応答
+    failureLog = [{ at: new Date().toLocaleTimeString('ja-JP'), error, ms }, ...failureLog].slice(0, FAILURE_LOG_MAX);
     setStatus('error', `書き込めません。${explainError(error)}（${Math.round(wait / 1000)}秒後に再試行。未送信 ${queue.size}件はタブを閉じると消えます）`);
   }
 
