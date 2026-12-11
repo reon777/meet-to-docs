@@ -38,11 +38,11 @@ function reply(promise, sendResponse) {
 
 // payload: { entries: [{ time, speaker, text }] }（同じ話者が続けば前の段落につなげる）
 //          または { lines: [...] }（そのまま1行ずつ書く。テスト用）
-// docUrl を渡したときは書き込み先の設定を見ずにそこへ書く（テスト書き込み用）
-async function append(payload, docUrl) {
+// docUrl を渡したときは書き込み先の設定を見ずにそこへ書く（テスト書き込み・ページを閉じるときの分）。
+// docTitle はログでどのドキュメントか分かるように送る（開けなかったときは Apps Script 側で名前を取れない）
+async function append(payload, docUrl, docTitle = '') {
   const s = await chrome.storage.local.get(['scriptUrl', 'secret', 'target']);
   if (!s.scriptUrl || !s.secret) return { ok: false, error: 'Apps ScriptのURLか合言葉が未設定です' };
-  let docTitle = ''; // ログでどのドキュメントか分かるように送る（開けなかったときは Apps Script 側で名前を取れない）
   if (!docUrl) {
     const target = activeTarget(s.target);
     if (!target) return { ok: false, error: '書き込み先が未設定です' };
@@ -59,10 +59,14 @@ async function append(payload, docUrl) {
 // 失敗したら同じ番号で3回まで試し、それでも書けなければ、後ろの分は送らない
 const CLOSE_TRIES = 3;
 async function appendAll(batches) {
+  // 書き込み先は最初に1回だけ読む（最後のMeetのタブが閉じると、送っている間に設定が空に戻るため）
+  const target = activeTarget((await chrome.storage.local.get('target')).target);
+  if (!target) return { ok: false, error: '書き込み先が未設定です' };
   for (const b of batches) {
     let res;
     for (let i = 0; i < CLOSE_TRIES; i++) {
-      res = await append({ entries: b.entries, batchId: b.id }).catch((e) => ({ ok: false, error: e.message }));
+      res = await append({ entries: b.entries, batchId: b.id }, target.docUrl, target.title || '')
+        .catch((e) => ({ ok: false, error: e.message }));
       if (res.ok) break;
     }
     if (!res.ok) return res;

@@ -526,12 +526,15 @@ function runScript(body, req, docs, extra = {}) {
   assert.strictEqual(fetched.at(-1).batchId, 'B9');
 
   // ページを閉じるときの分は順に送る。失敗したら同じ番号で送り直し、書けるまで後ろの分は送らない
+  // 送っている間に書き込み先の設定が空に戻っても（最後のMeetのタブを閉じたとき）、最初に読んだ書き込み先へ送り切る
   let fails = 1;
-  scriptReply = () => (fails-- > 0 ? { ok: false, error: 'x' } : { ok: true });
+  const savedTarget = store.local.target;
+  scriptReply = () => { delete store.local.target; return fails-- > 0 ? { ok: false, error: 'x' } : { ok: true }; };
   let from = fetched.length;
   r = await send({ type: 'appendAll', batches: [{ id: 'C1', entries: [{ text: '前半' }] }, { id: 'C2', entries: [{ text: '後半' }] }] });
   assert.strictEqual(r.ok, true);
-  assert.deepStrictEqual(fetched.slice(from).map((f) => f.batchId), ['C1', 'C1', 'C2']);
+  assert.deepStrictEqual(fetched.slice(from).map((f) => [f.batchId, f.docId]), [['C1', 'FRESH'], ['C1', 'FRESH'], ['C2', 'FRESH']]);
+  store.local.target = savedTarget;
   scriptReply = () => ({ ok: false, error: 'x' });
   from = fetched.length;
   r = await send({ type: 'appendAll', batches: [{ id: 'D1', entries: [] }, { id: 'D2', entries: [] }] });
