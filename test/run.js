@@ -312,6 +312,102 @@ function runScript(body, req, docs, extra = {}) {
   console.log('common OK');
 }
 
+// --- queue.js: 送る間隔を守り、失敗したら同じ番号・同じ中身で送り直す ---
+{
+  const { SendQueue } = require('../extension/queue.js');
+  let n = 0;
+  const q = new SendQueue({ intervalMs: 10000, retryMs: 5000, retryMaxMs: 60000, batchMax: 2, newId: () => `id${++n}` });
+  const e = (text, cont = false, speaker = '田中') => ({ time: '10:00', speaker, text, cont });
+  assert.strictEqual(q.next(0), null); // 送るものが無い
+
+  // 話し続けた分の細切れは1件として数える
+  q.push([e('これは'), e('長い', true), e('発言', true)]);
+  q.push([e('です', true)]);
+  assert.strictEqual(q.size, 1);
+  const b1 = q.next(0);
+  assert.deepStrictEqual([b1.id, b1.entries.map((x) => x.text)], ['id1', ['これは長い発言です']]);
+
+  // 送信中に届いた分は、送り終えてもすぐには送らない（間隔を守る）
+  q.push([e('続き', true)]);
+  q.succeeded('id1', 1000);
+  assert.strictEqual(q.size, 1);
+  assert.strictEqual(q.next(10999), null);
+  const b2 = q.next(11000);
+  assert.deepStrictEqual([b2.id, b2.entries.map((x) => x.text)], ['id2', ['続き']]);
+
+  // 失敗したら、待ってから同じ番号・同じ中身で送り直す。待っている間に届いた分は混ぜない
+  assert.strictEqual(q.failed('id2', 12000), 5000);
+  q.push([e('さらに', true), e('はい', false, '佐藤')]);
+  assert.strictEqual(q.size, 3);
+  assert.strictEqual(q.next(16999), null);
+  assert.strictEqual(q.next(17000), b2);
+  assert.strictEqual(q.failed('id2', 17000), 10000); // 失敗が続くたびに倍
+  assert.strictEqual(q.failed('other', 17000), 0);   // 別の送信への応答は数えない
+  for (let i = 0; i < 10; i++) q.failed('id2', 0);
+  assert.strictEqual(q.failed('id2', 0), 60000);     // 頭打ち
+  assert.strictEqual(q.failures, 13);
+
+  // 成功したら、たまっていた分を次の間隔で送る。1回で送り切れないときだけ続けて送る
+  q.succeeded('other', 20000); // 別の送信への応答では消さない
+  assert.strictEqual(q.next(99999), b2);
+  q.succeeded('id2', 20000);
+  assert.strictEqual(q.failures, 0);
+  assert.strictEqual(q.next(29999), null);
+  q.push([e('a', false, '鈴木'), e('b', false, '高橋')]); // 待っている分が4件（1回に2件まで）
+  const b3 = q.next(30000);
+  assert.deepStrictEqual(b3.entries.map((x) => x.text), ['さらに', 'はい']);
+  q.push([e('c', false, '伊藤')]);
+  q.succeeded(b3.id, 31000); // 残り3件 > 2件 → 続けて送る
+  const b4 = q.next(31000);
+  assert.deepStrictEqual(b4.entries.map((x) => x.text), ['a', 'b']);
+  q.succeeded(b4.id, 32000); // 残り1件 → 間隔を待つ
+  assert.strictEqual(q.next(32000), null);
+
+  // 書き込み先が無くなったら、送りかけの分も捨てる
+  const b5 = q.next(50000);
+  q.clear();
+  q.succeeded(b5.id, 50000); // 捨てた後に応答が返っても何も起きない
+  assert.strictEqual(q.size, 0);
+  assert.strictEqual(q.next(99999), null);
+
+  // ページを閉じるとき: 送りかけの分（同じ番号）と待っている分を、すべて送る単位に分けて出す
+  q.push([e('x', false, '一'), e('y', false, '二'), e('z', false, '三')]);
+  const b6 = q.next(99999);
+  q.push([e('w', false, '四')]);
+  const all = q.drain();
+  assert.strictEqual(all[0], b6);
+  assert.deepStrictEqual(all.map((b) => b.entries.map((x) => x.text)), [['x', 'y'], ['z', 'w']]);
+  assert.notStrictEqual(all[1].id, b6.id);
+  assert.strictEqual(q.size, 0);
+  console.log('queue OK');
+}
+
+// --- Apps Script: 同じ番号（batchId）の2回目は書かない ---
+{
+  const store = {};
+  const cache = { get: (k) => store[k] || null, put: (k, v, ttl) => { store[k] = v; cache.ttl = ttl; } };
+  const extra = { CacheService: { getScriptCache: () => cache } };
+  const body = makeBody([['文字起こし', 'H2'], ['', 'N'], ['次', 'H2']]);
+  const req = { heading: '文字起こし', batchId: 'B1', entries: [{ time: '10:00', speaker: '田中', text: 'はい' }] };
+  assert.deepStrictEqual(runScript(body, req, null, extra), { ok: true });
+  assert.strictEqual(cache.ttl, 21600);
+  assert.deepStrictEqual(runScript(body, req, null, extra), { ok: true, duplicate: true });
+  assert.deepStrictEqual(body.kids.map(k => k.text), ['文字起こし', '[10:00] 田中：はい', '', '次']);
+  // 別の番号は書く
+  runScript(body, { ...req, batchId: 'B2' }, null, extra);
+  assert.deepStrictEqual(body.kids.map(k => k.text), ['文字起こし', '[10:00] 田中：はいはい', '', '次']);
+  // 書き込めなかったときは番号を覚えない（送り直しで書けるように）
+  const r = runScript(makeBody([['a', 'H1']]), { ...req, batchId: 'B3' }, null, extra);
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(store['done:B3'], undefined);
+  // 番号の記録が読めない・書けないときも、書き込みは成功として返す
+  const broken = { CacheService: { getScriptCache: () => { throw new Error('cache down'); } } };
+  const b2 = makeBody([['文字起こし', 'H2'], ['', 'N']]);
+  assert.deepStrictEqual(runScript(b2, req, null, broken), { ok: true });
+  assert.strictEqual(b2.kids[1].text, '[10:00] 田中：はい');
+  console.log('batchId OK');
+}
+
 // --- background.js: タブを閉じた・別ページに移ったら書き込み先を空に戻す ---
 (async () => {
   const c = require('../extension/common.js');
@@ -423,6 +519,10 @@ function runScript(body, req, docs, extra = {}) {
   // 送った時点の状況（diag）も一緒に送り、かかった時間を返す
   r = await send({ type: 'append', entries: [{ time: '10:00', speaker: '田中', text: 'b' }], diag: { queued: 3 } });
   assert.deepStrictEqual(fetched.at(-1).diag, { queued: 3 });
+  assert.strictEqual('batchId' in fetched.at(-1), false);
+  // 送信の番号（batchId）を Apps Script へ渡す
+  await send({ type: 'append', entries: [{ time: '10:00', speaker: '田中', text: 'c' }], batchId: 'B9' });
+  assert.strictEqual(fetched.at(-1).batchId, 'B9');
   assert.strictEqual(typeof r.ms, 'number');
 
   // 7) テスト書き込みは、書き込み先の設定に関係なく指定したURLへ書く

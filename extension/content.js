@@ -5,7 +5,7 @@
 (() => {
   const TICK_MS = 300;    // 字幕を読み取る間隔
   const STABLE_READS = 3;  // 今回と前の3回、計4回の読み取りで同じなら確定（0.3秒ごとなら読んでから0.9秒後）
-  const SEND_INTERVAL_MS = 5000; // 確定した発言をまとめて送る間隔（今の字幕はMeetの画面で見られるので、書き込みは少し遅れてよい）
+  const SEND_INTERVAL_MS = 10000; // 確定した発言をまとめて送る間隔（今の字幕はMeetの画面で見られるので、書き込みは少し遅れてよい。送る回数を抑えるほうを優先する）
   const RETRY_MS = 5000;  // 書き込みに失敗したとき、次に試すまでの時間（失敗が続くたびに倍にする）
   const RETRY_MAX_MS = 60000;
   const FAILURE_LOG_MAX = 20; // 前回の成功から、Apps Script のログに送る失敗の件数
@@ -15,10 +15,11 @@
 
   const tracker = new CaptionTracker({ stableReads: STABLE_READS });
   let settings = {};
-  let queue = [];        // 送信待ちの発言 { time, speaker, text }
+  // 送信待ちの発言 { time, speaker, text, cont }。送る間隔と、失敗したときの送り直しもここで決める
+  const queue = new SendQueue({
+    intervalMs: SEND_INTERVAL_MS, retryMs: RETRY_MS, retryMaxMs: RETRY_MAX_MS, newId: () => crypto.randomUUID(),
+  });
   let sending = false;
-  let nextSendAt = 0;    // この時刻までは送らない（送る間隔・失敗後の待ち）
-  let failures = 0;      // 続けて失敗した回数
   let failureLog = [];   // 前回の成功からの失敗 { at, error, ms }（新しい順）。次に送るときに Apps Script のログへ残す
   let lastStatus = '';
   let autoSelecting = false;
@@ -55,8 +56,12 @@
     setStatus('error', '拡張が更新されました。このタブを再読み込み（⌘+R）してください');
   }
   window.addEventListener('pagehide', () => {
-    queue.push(...tracker.flushAll().map(toEntry));
-    flush(true);
+    // 応答は待てないので、未送信の分をすべて送るだけ送る
+    queue.push(tracker.flushAll().map(toEntry));
+    if (!alive() || !activeTarget(settings.target)) return;
+    for (const batch of queue.drain()) {
+      chrome.runtime.sendMessage({ type: 'append', entries: batch.entries, batchId: batch.id }).catch(() => {});
+    }
   });
 
   function tick() {
@@ -70,7 +75,7 @@
 
     // 書き込み先が設定されていない会議では、読み取った発言を捨てる
     if (!target) {
-      queue = [];
+      queue.clear();
       const note = autoSelectNote ? `：${autoSelectNote}` : '';
       setStatus('off', code ? `書き込み先が未設定（記録しません）${note}` : '会議に入ると使えます');
       if (code) maybeAutoSelect();
@@ -83,48 +88,41 @@
       return;
     }
     captionsSeen = true;
-    queue.push(...lines.map(toEntry));
+    queue.push(lines.map(toEntry));
     if (!lastStatus.startsWith('error')) setStatus('ok', writingMessage(target));
     flush(); // 確定した発言は、送る間隔ごとにまとめて送る
     if (settings.debug && lines.length) console.log('[meet-to-docs]', lines);
   }
 
-  // now: ページを閉じるときなど、送る間隔を待たずに送る
-  async function flush(now = false) {
-    if (sending || queue.length === 0 || !activeTarget(settings.target)) return;
-    if (!now && Date.now() < nextSendAt) return;
+  async function flush() {
+    if (sending || !activeTarget(settings.target)) return;
+    const batch = queue.next(Date.now());
+    if (!batch) return;
     sending = true;
-    const queued = queue.length;
-    queue = mergeEntries(queue); // 話し続けた分の細切れを1件にまとめる
-    const batch = queue.slice(0, 50);
-    const diag = { queued, merged: queue.length, sending: batch.length, failures, failureLog };
+    const diag = { queued: queue.size, sending: batch.entries.length, failures: queue.failures, failureLog };
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'append', entries: batch, diag });
+      // batchId: 送り直しても二重に書かれないよう、Apps Script が同じ番号の2回目を捨てる
+      const res = await chrome.runtime.sendMessage({ type: 'append', entries: batch.entries, batchId: batch.id, diag });
       if (res && res.ok) {
-        queue = queue.slice(batch.length);
-        failures = 0;
+        queue.succeeded(batch.id, Date.now());
         failureLog = [];
-        // 送り切れなかった分（たまっていた分）は待たずに続けて送る
-        nextSendAt = queue.length > 0 ? 0 : Date.now() + SEND_INTERVAL_MS;
         setStatus('ok', writingMessage(activeTarget(settings.target)));
       } else {
-        failed((res && res.error) || '不明なエラー', res && res.ms);
+        failed(batch.id, (res && res.error) || '不明なエラー', res && res.ms);
       }
     } catch (e) {
       if (!alive()) stopBecauseReloaded();
-      else failed(e.message);
+      else failed(batch.id, e.message);
     } finally {
       sending = false;
     }
-    if (nextSendAt === 0 && queue.length > 0) flush();
+    if (alive()) flush(); // 1回で送り切れないほどたまっているときは続けて送る（そうでなければ、送る時刻まで何もしない）
   }
 
-  function failed(error, ms) {
-    failures++;
+  function failed(batchId, error, ms) {
     failureLog = [{ at: new Date().toLocaleTimeString('ja-JP'), error, ms }, ...failureLog].slice(0, FAILURE_LOG_MAX);
-    const wait = Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS);
-    nextSendAt = Date.now() + wait;
-    setStatus('error', `書き込めません。${explainError(error)}（${Math.round(wait / 1000)}秒後に再試行。未送信 ${queue.length}件はタブを閉じると消えます）`);
+    const wait = queue.failed(batchId, Date.now());
+    setStatus('error', `書き込めません。${explainError(error)}（${Math.round(wait / 1000)}秒後に再試行。未送信 ${queue.size}件はタブを閉じると消えます）`);
   }
 
   // 画面右上のGoogleアカウントのボタンから自分の名前を読み取り、覚えておく
@@ -154,7 +152,7 @@
 
   function writingMessage(target) {
     const where = target && target.title ? `「${target.title}」に` : '';
-    return `${where}書き込み中（未送信 ${queue.length}件）`;
+    return `${where}書き込み中（未送信 ${queue.size}件）`;
   }
 
   async function maybeAutoSelect() {

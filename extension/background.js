@@ -11,7 +11,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'append') {
     // diag: 送った時点の未送信の件数・直前の失敗など。Apps Script のログに残して、後から調べられるようにする
     const started = Date.now();
-    const payload = msg.diag ? { entries: msg.entries, diag: msg.diag } : { entries: msg.entries };
+    // batchId: 送信の番号。送り直しのとき、Apps Script が同じ番号の2回目を書かないようにする
+    const payload = { entries: msg.entries };
+    if (msg.batchId) payload.batchId = msg.batchId;
+    if (msg.diag) payload.diag = msg.diag;
     reply(append(payload).then((res) => ({ ...res, ms: Date.now() - started })), sendResponse);
     return true; // 非同期で返す
   }
@@ -84,8 +87,10 @@ function autoSelectReason(results, candidates) {
 }
 
 // Apps Script の応答がこれより遅いときは打ち切って、失敗として再試行に回す
-// （ふだんは1〜2秒。書き込みの順番待ちが最大20秒あるので、それより十分長くする）
-const FETCH_TIMEOUT_MS = 60000;
+// （ふだんは1〜6秒。Apps Script が要求を受け取ったまま動かないことがあり、長く待つとその間ずっと書き込めない。
+//   書き込みの順番待ちは最大10秒なので、それよりは長くする。
+//   打ち切った後に実は書き込まれていても、送り直しは同じ番号なので二重にはならない）
+const FETCH_TIMEOUT_MS = 20000;
 
 async function callScript(s, body) {
   let res, text;

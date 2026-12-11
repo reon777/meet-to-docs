@@ -8,6 +8,8 @@
 //
 //   append: entries（発言 { time, speaker, text }）を範囲の先頭（開始の目印のすぐ下）に入れる。新しい発言ほど上に来る。
 //           いちばん上の段落が同じ話者なら改行せず、その段落の後ろにつなげる。
+//           batchId（送信の番号）があれば、同じ番号の2回目は書かずに成功を返す
+//           （拡張は応答が遅いと打ち切って送り直すので、実は書き込めていた分が二重になるのを防ぐ）。
 //           lines（文字列）を渡した場合は、そのまま1行ずつ先頭に入れる（テスト用）
 //   check : docIds のそれぞれについて、heading と完全一致する段落があるか・範囲が空かを返す
 //           （拡張が書き込み先を自動で選ぶために使う）
@@ -43,19 +45,29 @@ function handle_(e) {
   const chars = entries.reduce((n, x) => n + String(x.text || '').length, 0);
   console.log(JSON.stringify({ docId: req.docId, docTitle: req.docTitle || '', entries: entries.length, chars, diag: req.diag || null }));
   const started = Date.now();
-  const res = append_(req.docId, heading, endMarker, req.entries, req.lines);
+  const res = append_(req.docId, heading, endMarker, req.entries, req.lines, req.batchId);
   console.log(JSON.stringify({ ok: res.ok, error: res.error, ms: Date.now() - started }));
   return res;
 }
 
-function append_(docId, heading, endMarker, entries, lines) {
+// 書き込んだ送信の番号を覚えておく時間（秒）。CacheService の上限の6時間
+const DONE_TTL_SEC = 21600;
+
+function append_(docId, heading, endMarker, entries, lines, batchId) {
   if (!docId || !(Array.isArray(entries) || Array.isArray(lines))) {
     return { ok: false, error: 'docId と entries（または lines）が必要です' };
   }
 
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(20000)) return { ok: false, error: '混み合っています' };
+  // 拡張は20秒で応答を待つのをやめるので、それより前に返す
+  if (!lock.tryLock(10000)) return { ok: false, error: '混み合っています' };
   try {
+    // 番号はロックの中で確かめる（打ち切られた送信と送り直しが同時に来ても、先のほうが終わってから見る）
+    const doneKey = batchId ? `done:${String(batchId).slice(0, 100)}` : '';
+    if (doneKey && isDone_(doneKey)) {
+      console.log(JSON.stringify({ duplicate: batchId }));
+      return { ok: true, duplicate: true };
+    }
     const doc = openDoc_(docId);
     console.log(JSON.stringify({ docName: doc.getName() }));
     const body = doc.getBody();
@@ -91,11 +103,31 @@ function append_(docId, heading, endMarker, entries, lines) {
       }
     }
     doc.saveAndClose();
+    if (doneKey) markDone_(doneKey);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   } finally {
     lock.releaseLock();
+  }
+}
+
+// 番号の記録（キャッシュ）が読めない・書けないときは、書き込みを止めない
+// （二重に書かれるおそれは残るが、書けないよりよい）
+function isDone_(key) {
+  try {
+    return !!CacheService.getScriptCache().get(key);
+  } catch (err) {
+    console.log(JSON.stringify({ cacheGetFailed: String(err.message || err) }));
+    return false;
+  }
+}
+
+function markDone_(key) {
+  try {
+    CacheService.getScriptCache().put(key, '1', DONE_TTL_SEC);
+  } catch (err) {
+    console.log(JSON.stringify({ cachePutFailed: String(err.message || err) }));
   }
 }
 
