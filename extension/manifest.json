@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Meet字幕→議事録ドキュメント",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Google Meetの字幕を、指定したGoogleドキュメントの見出しの下にリアルタイムで書き込みます。",
   "permissions": [
     "storage",
@@ -23,6 +23,7 @@
       "js": [
         "common.js",
         "tracker.js",
+        "queue.js",
         "content.js"
       ],
       "run_at": "document_idle"

@@ -11,9 +11,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'append') {
     // diag: 送った時点の未送信の件数・直前の失敗など。Apps Script のログに残して、後から調べられるようにする
     const started = Date.now();
-    const payload = msg.diag ? { entries: msg.entries, diag: msg.diag } : { entries: msg.entries };
+    const payload = { entries: msg.entries };
+    if (msg.batchId) payload.batchId = msg.batchId; // 送信の番号（queue.js）
+    if (msg.diag) payload.diag = msg.diag;
     reply(append(payload).then((res) => ({ ...res, ms: Date.now() - started })), sendResponse);
     return true; // 非同期で返す
+  }
+  if (msg.type === 'appendAll') {
+    reply(appendAll(msg.batches), sendResponse);
+    return true;
   }
   if (msg.type === 'test') {
     const line = `[テスト] 拡張からの書き込みテスト ${new Date().toLocaleString('ja-JP')}`;
@@ -32,11 +38,11 @@ function reply(promise, sendResponse) {
 
 // payload: { entries: [{ time, speaker, text }] }（同じ話者が続けば前の段落につなげる）
 //          または { lines: [...] }（そのまま1行ずつ書く。テスト用）
-// docUrl を渡したときは書き込み先の設定を見ずにそこへ書く（テスト書き込み用）
-async function append(payload, docUrl) {
+// docUrl を渡したときは書き込み先の設定を見ずにそこへ書く（テスト書き込み・ページを閉じるときの分）。
+// docTitle はログでどのドキュメントか分かるように送る（開けなかったときは Apps Script 側で名前を取れない）
+async function append(payload, docUrl, docTitle = '') {
   const s = await chrome.storage.local.get(['scriptUrl', 'secret', 'target']);
   if (!s.scriptUrl || !s.secret) return { ok: false, error: 'Apps ScriptのURLか合言葉が未設定です' };
-  let docTitle = ''; // ログでどのドキュメントか分かるように送る（開けなかったときは Apps Script 側で名前を取れない）
   if (!docUrl) {
     const target = activeTarget(s.target);
     if (!target) return { ok: false, error: '書き込み先が未設定です' };
@@ -46,6 +52,26 @@ async function append(payload, docUrl) {
   const docId = extractDocId(docUrl);
   if (!docId) return { ok: false, error: '議事録ドキュメントのURLが正しくありません' };
   return callScript(s, { action: 'append', docId, docTitle, ...payload });
+}
+
+// Meetのページを閉じるときに残っていた分 batches: [{ id, entries }] を、順に送る。
+// ページはもう無いので、ここで前の分の成功を待ってから次を送る（同時に送ると、書かれる順番が入れ替わることがある）。
+// 失敗したら同じ番号で3回まで試し、それでも書けなければ、後ろの分は送らない
+const CLOSE_TRIES = 3;
+async function appendAll(batches) {
+  // 書き込み先は最初に1回だけ読む（最後のMeetのタブが閉じると、送っている間に設定が空に戻るため）
+  const target = activeTarget((await chrome.storage.local.get('target')).target);
+  if (!target) return { ok: false, error: '書き込み先が未設定です' };
+  for (const b of batches) {
+    let res;
+    for (let i = 0; i < CLOSE_TRIES; i++) {
+      res = await append({ entries: b.entries, batchId: b.id }, target.docUrl, target.title || '')
+        .catch((e) => ({ ok: false, error: e.message }));
+      if (res.ok) break;
+    }
+    if (!res.ok) return res;
+  }
+  return { ok: true };
 }
 
 // 書き込み先が未設定のとき、開いているドキュメントのうち
@@ -84,8 +110,9 @@ function autoSelectReason(results, candidates) {
 }
 
 // Apps Script の応答がこれより遅いときは打ち切って、失敗として再試行に回す
-// （ふだんは1〜2秒。書き込みの順番待ちが最大20秒あるので、それより十分長くする）
-const FETCH_TIMEOUT_MS = 60000;
+// （ふだんは1〜6秒。Apps Script が要求を受け取ったまま動かないことがあり、長く待つとその間ずっと書き込めない。
+//   書き込みの順番待ちは最大10秒なので、それよりは長くする）
+const FETCH_TIMEOUT_MS = 20000;
 
 async function callScript(s, body) {
   let res, text;

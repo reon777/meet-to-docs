@@ -14,7 +14,7 @@ Google Meet の字幕を、議事録の Google ドキュメントに会議中リ
 ```mermaid
 flowchart LR
   meet["Google Meet の字幕"] -->|"読み取る"| ext["Chrome 拡張<br>（あなたの Chrome）"]
-  ext -->|"5秒ごとにまとめて送る<br>（合言葉つき）"| gas["Apps Script<br>（あなたの Google アカウントで動く）"]
+  ext -->|"10秒ごとにまとめて送る<br>（合言葉つき）"| gas["Apps Script<br>（あなたの Google アカウントで動く）"]
   gas -->|"目印の2行の間に書き込む"| doc["議事録の<br>Google ドキュメント"]
 ```
 
